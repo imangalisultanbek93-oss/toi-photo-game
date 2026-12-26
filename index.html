@@ -7,7 +7,8 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&display=swap');
     body {
@@ -91,12 +92,9 @@
           <div id="qrcode" class="flex items-center justify-center min-h-[230px]"></div>
           <p id="room-link-text" class="text-xs text-slate-600 mt-3 break-all text-center font-medium"></p>
           <div class="mt-4 flex flex-wrap items-center justify-center gap-2">
-            <div class="px-3.5 py-2 rounded-xl bg-amber-100 text-slate-900 text-xs font-black">
+            <div class="px-4 py-2 rounded-xl bg-amber-100 text-slate-900 text-sm font-black">
               Тіркелген ойыншылар: <span id="registered-players-count">0</span>
             </div>
-            <button onclick="simulateGuestJoin()" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800">
-              + Тест қонақ қосу (<span id="guest-join-count">0</span>)
-            </button>
           </div>
         </div>
 
@@ -260,193 +258,105 @@
     let cameraFacingMode = 'user';
     let isQrGuestSession = false;
     let currentRoomId = 'TOI-2026';
-    let peer = null;
-    let hostConn = null;
-    const guestConns = [];
-    let eventSource = null;
     const guestClientId = localStorage.getItem('toi_guest_client_id') || ('g_' + Math.random().toString(36).slice(2, 9));
     localStorage.setItem('toi_guest_client_id', guestClientId);
     const registeredGuestIds = new Set();
 
-    function getHostPeerId() {
-      return `toi-host-${currentRoomId.replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase()}`;
+    // ⚠️ ОСЫ ЖЕРГЕ ӨЗ FIREBASE ДЕРЕКҚОРЫҢЫЗДЫҢ СІЛТЕМЕСІН ҚОЙЫҢЫЗ (төмендегі нұсқаулықта көрсетілген)
+    const FIREBASE_CONFIG = {
+      databaseURL: 'https://toi-game-81df9-default-rtdb.firebaseio.com/'
+    };
+    let db = null;
+    let roomRef = null;
+
+    function isFirebaseReady() {
+      return window.firebase && FIREBASE_CONFIG.databaseURL && !FIREBASE_CONFIG.databaseURL.includes('ОСЫ_ЖЕРГЕ');
     }
 
-    function initPeerConnection() {
-      if (!window.Peer) return;
+    function connectRealtimeSync() {
+      if (!isFirebaseReady()) {
+        showToast('Firebase сілтемесін қойыңыз (нұсқаулықта бар)', 'fa-circle-exclamation text-amber-300');
+        return;
+      }
       try {
-        if (peer) peer.destroy();
-        if (!isQrGuestSession) {
-          // Үлкен экран (TV) — HOST болып ашылады
-          peer = new Peer(getHostPeerId());
-          peer.on('open', () => {
-            showToast('TV сервері қосылды! Қонақтарды күтуде...');
-          });
-          peer.on('connection', (conn) => {
-            guestConns.push(conn);
-            conn.on('open', () => {
-              // Қонақ жаңа кіргенде ағымдағы күйді бірден жібереміз
-              conn.send({
-                type: 'stage_update',
-                stageStarted,
-                currentNomIndex,
-                timerPreset,
-                timeLeft,
-                nominations,
-                photos
-              });
-            });
-            conn.on('data', (msg) => {
-              handleIncomingMessage(msg);
-              // Барлық басқа қонақтарға да тарату
-              guestConns.forEach(c => {
-                if (c !== conn && c.open) c.send(msg);
-              });
-            });
-            conn.on('close', () => {
-              const idx = guestConns.indexOf(conn);
-              if (idx >= 0) guestConns.splice(idx, 1);
-            });
-          });
+        if (!firebase.apps.length) {
+          firebase.initializeApp(FIREBASE_CONFIG);
+        }
+        db = firebase.database();
+        roomRef = db.ref(`toi_rooms/${currentRoomId.replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase()}`);
+
+        // Қонақтар санын нақты уақытта бақылау
+        roomRef.child('guests').on('value', (snap) => {
+          const val = snap.val() || {};
+          registeredGuestIds.clear();
+          Object.keys(val).forEach(k => registeredGuestIds.add(k));
+          guestJoinCount = registeredGuestIds.size;
+          updateRegisteredPlayersCount();
+        });
+
+        // Сахна, номинация және таймер күйін бақылау
+        roomRef.child('state').on('value', (snap) => {
+          const st = snap.val();
+          if (!st) return;
+          if (typeof st.stageStarted === 'boolean') stageStarted = st.stageStarted;
+          if (typeof st.currentNomIndex === 'number') currentNomIndex = st.currentNomIndex;
+          if (typeof st.timerPreset === 'number') timerPreset = st.timerPreset;
+          if (typeof st.timeLeft === 'number') timeLeft = st.timeLeft;
+          if (Array.isArray(st.nominations) && st.nominations.length) nominations = st.nominations;
+          saveRoomState();
+          renderAllViews();
+        });
+
+        // Суреттер мен дауыстарды нақты уақытта бақылау
+        roomRef.child('photos').on('value', (snap) => {
+          const val = snap.val() || {};
+          photos = Object.values(val);
+          saveRoomState();
+          renderAllViews();
+        });
+
+        if (isQrGuestSession) {
+          roomRef.child(`guests/${guestClientId}`).set(true);
+          showToast('Серверге сәтті жалғанды!');
         } else {
-          // Қонақ телефоны — HOST-қа тікелей қосылады
-          peer = new Peer();
-          peer.on('open', () => {
-            hostConn = peer.connect(getHostPeerId(), { reliable: true });
-            hostConn.on('open', () => {
-              showToast('TV экранына сәтті жалғанды!');
-              hostConn.send({ type: 'guest_join', senderId: guestClientId });
-            });
-            hostConn.on('data', (msg) => {
-              handleIncomingMessage(msg);
-            });
-            hostConn.on('error', () => {
-              showToast('TV экранына жалғану қатесі', 'fa-circle-exclamation text-rose-400');
-            });
+          // Жүргізуші алғаш ашқанда ағымдағы күйді жариялайды
+          roomRef.child('state').update({
+            stageStarted,
+            currentNomIndex,
+            timerPreset,
+            timeLeft,
+            nominations
           });
+          showToast('Бұлттық сервер қосылды (100+ қонаққа дайын)!');
         }
-      } catch (e) {}
-    }
-
-    function handleIncomingMessage(msg) {
-      if (!msg || msg.senderId === guestClientId) return;
-
-      if (msg.type === 'guest_join') {
-        registeredGuestIds.add(msg.senderId || ('u_' + Date.now()));
-        guestJoinCount = Math.max(guestJoinCount, registeredGuestIds.size);
-        saveRoomState();
-        renderAllViews();
-        showToast('Жаңа қонақ QR арқылы қосылды!');
-      } else if (msg.type === 'stage_update') {
-        stageStarted = !!msg.stageStarted;
-        if (typeof msg.currentNomIndex === 'number') currentNomIndex = msg.currentNomIndex;
-        if (typeof msg.timerPreset === 'number') timerPreset = msg.timerPreset;
-        if (typeof msg.timeLeft === 'number') timeLeft = msg.timeLeft;
-        if (Array.isArray(msg.nominations)) nominations = msg.nominations;
-        if (Array.isArray(msg.photos)) photos = msg.photos;
-        saveRoomState();
-        renderAllViews();
-      } else if (msg.type === 'new_photo' && msg.photo) {
-        if (!photos.some(p => p.id === msg.photo.id)) {
-          photos.push(msg.photo);
-          if (msg.senderId) registeredGuestIds.add(msg.senderId);
-          guestJoinCount = Math.max(guestJoinCount, registeredGuestIds.size);
-          saveRoomState();
-          renderAllViews();
-          showToast(`Жаңа сурет: ${msg.photo.name}`);
-        }
-      } else if (msg.type === 'vote' && msg.photoId) {
-        const p = photos.find(x => x.id === msg.photoId && x.nomIndex === msg.nomIndex);
-        if (p) {
-          p.votes += 1;
-          saveRoomState();
-          renderAllViews();
-        }
-      } else if (msg.type === 'clear_round') {
-        photos = photos.filter(p => p.nomIndex !== msg.nomIndex);
-        delete votedByNomination[msg.nomIndex];
-        delete guestSubmissionsByNomination[msg.nomIndex];
-        saveRoomState();
-        renderAllViews();
+      } catch (e) {
+        showToast('Firebase байланыс қатесі', 'fa-circle-exclamation text-rose-400');
       }
     }
 
     async function broadcastEvent(payload) {
-      const fullMsg = { ...payload, senderId: guestClientId, ts: Date.now() };
-      if (!isQrGuestSession) {
-        guestConns.forEach(c => {
-          if (c.open) {
-            try { c.send(fullMsg); } catch (e) {}
-          }
-        });
-      } else if (hostConn && hostConn.open) {
-        try { hostConn.send(fullMsg); } catch (e) {}
-      }
-    }
-
-    function connectRealtimeSync() {
-      initPeerConnection();
-    }
-
-    async function broadcastEvent(payload) {
+      if (!roomRef) return;
       try {
-        await fetch(`https://ntfy.sh/${getSyncTopic()}`, {
-          method: 'POST',
-          body: JSON.stringify({ ...payload, senderId: guestClientId, ts: Date.now() })
-        });
-      } catch (e) {}
-    }
-
-    function connectRealtimeSync() {
-      try {
-        if (eventSource) eventSource.close();
-        eventSource = new EventSource(`https://ntfy.sh/${getSyncTopic()}/sse`);
-        eventSource.onmessage = (e) => {
-          try {
-            const outer = JSON.parse(e.data);
-            if (!outer || !outer.message) return;
-            const msg = JSON.parse(outer.message);
-            if (msg.senderId === guestClientId) return;
-
-            if (msg.type === 'guest_join') {
-              registeredGuestIds.add(msg.senderId);
-              guestJoinCount = Math.max(guestJoinCount, registeredGuestIds.size);
-              saveRoomState();
-              renderAllViews();
-              showToast('Жаңа қонақ QR арқылы қосылды!');
-            } else if (msg.type === 'stage_update') {
-              stageStarted = !!msg.stageStarted;
-              if (typeof msg.currentNomIndex === 'number') currentNomIndex = msg.currentNomIndex;
-              if (typeof msg.timerPreset === 'number') timerPreset = msg.timerPreset;
-              if (typeof msg.timeLeft === 'number') timeLeft = msg.timeLeft;
-              if (Array.isArray(msg.nominations)) nominations = msg.nominations;
-              saveRoomState();
-              renderAllViews();
-            } else if (msg.type === 'new_photo' && msg.photo) {
-              if (!photos.some(p => p.id === msg.photo.id)) {
-                photos.push(msg.photo);
-                registeredGuestIds.add(msg.senderId);
-                guestJoinCount = Math.max(guestJoinCount, registeredGuestIds.size);
-                saveRoomState();
-                renderAllViews();
-                showToast(`Жаңа сурет: ${msg.photo.name}`);
-              }
-            } else if (msg.type === 'vote' && msg.photoId) {
-              const p = photos.find(x => x.id === msg.photoId && x.nomIndex === msg.nomIndex);
-              if (p) {
-                p.votes += 1;
-                saveRoomState();
-                renderAllViews();
-              }
-            } else if (msg.type === 'clear_round') {
-              photos = photos.filter(p => p.nomIndex !== msg.nomIndex);
-              delete votedByNomination[msg.nomIndex];
-              delete guestSubmissionsByNomination[msg.nomIndex];
-              saveRoomState();
-              renderAllViews();
-            }
-          } catch (err) {}
-        };
+        if (payload.type === 'guest_join') {
+          await roomRef.child(`guests/${guestClientId}`).set(true);
+        } else if (payload.type === 'stage_update') {
+          await roomRef.child('state').update({
+            stageStarted: !!payload.stageStarted,
+            currentNomIndex: typeof payload.currentNomIndex === 'number' ? payload.currentNomIndex : currentNomIndex,
+            timerPreset: typeof payload.timerPreset === 'number' ? payload.timerPreset : timerPreset,
+            timeLeft: typeof payload.timeLeft === 'number' ? payload.timeLeft : timeLeft,
+            nominations: Array.isArray(payload.nominations) ? payload.nominations : nominations
+          });
+        } else if (payload.type === 'new_photo' && payload.photo) {
+          await roomRef.child(`photos/${payload.photo.id}`).set(payload.photo);
+        } else if (payload.type === 'vote' && payload.photoId) {
+          await roomRef.child(`photos/${payload.photoId}/votes`).transaction((curr) => (curr || 0) + 1);
+        } else if (payload.type === 'clear_round') {
+          const toDelete = photos.filter(p => p.nomIndex === payload.nomIndex);
+          const updates = {};
+          toDelete.forEach(p => { updates[p.id] = null; });
+          await roomRef.child('photos').update(updates);
+        }
       } catch (e) {}
     }
 
@@ -815,8 +725,6 @@
     function updateRegisteredPlayersCount() {
       const el = document.getElementById('registered-players-count');
       if (el) el.textContent = guestJoinCount;
-      const joinEl = document.getElementById('guest-join-count');
-      if (joinEl) joinEl.textContent = guestJoinCount;
     }
 
     function renderAllViews() {
