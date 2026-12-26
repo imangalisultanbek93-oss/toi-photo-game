@@ -258,6 +258,77 @@
     let cameraStream = null;
     let cameraFacingMode = 'user';
     let isQrGuestSession = false;
+    let currentRoomId = 'TOI-2026';
+    let eventSource = null;
+    const guestClientId = localStorage.getItem('toi_guest_client_id') || ('g_' + Math.random().toString(36).slice(2, 9));
+    localStorage.setItem('toi_guest_client_id', guestClientId);
+    const registeredGuestIds = new Set();
+
+    function getSyncTopic() {
+      return `toi_photo_game_${currentRoomId.replace(/[^a-zA-Z0-9_-]/g, '')}_v1`;
+    }
+
+    async function broadcastEvent(payload) {
+      try {
+        await fetch(`https://ntfy.sh/${getSyncTopic()}`, {
+          method: 'POST',
+          body: JSON.stringify({ ...payload, senderId: guestClientId, ts: Date.now() })
+        });
+      } catch (e) {}
+    }
+
+    function connectRealtimeSync() {
+      try {
+        if (eventSource) eventSource.close();
+        eventSource = new EventSource(`https://ntfy.sh/${getSyncTopic()}/sse`);
+        eventSource.onmessage = (e) => {
+          try {
+            const outer = JSON.parse(e.data);
+            if (!outer || !outer.message) return;
+            const msg = JSON.parse(outer.message);
+            if (msg.senderId === guestClientId) return;
+
+            if (msg.type === 'guest_join') {
+              registeredGuestIds.add(msg.senderId);
+              guestJoinCount = Math.max(guestJoinCount, registeredGuestIds.size);
+              saveRoomState();
+              renderAllViews();
+              showToast('Жаңа қонақ QR арқылы қосылды!');
+            } else if (msg.type === 'stage_update') {
+              stageStarted = !!msg.stageStarted;
+              if (typeof msg.currentNomIndex === 'number') currentNomIndex = msg.currentNomIndex;
+              if (typeof msg.timerPreset === 'number') timerPreset = msg.timerPreset;
+              if (typeof msg.timeLeft === 'number') timeLeft = msg.timeLeft;
+              if (Array.isArray(msg.nominations)) nominations = msg.nominations;
+              saveRoomState();
+              renderAllViews();
+            } else if (msg.type === 'new_photo' && msg.photo) {
+              if (!photos.some(p => p.id === msg.photo.id)) {
+                photos.push(msg.photo);
+                registeredGuestIds.add(msg.senderId);
+                guestJoinCount = Math.max(guestJoinCount, registeredGuestIds.size);
+                saveRoomState();
+                renderAllViews();
+                showToast(`Жаңа сурет: ${msg.photo.name}`);
+              }
+            } else if (msg.type === 'vote' && msg.photoId) {
+              const p = photos.find(x => x.id === msg.photoId && x.nomIndex === msg.nomIndex);
+              if (p) {
+                p.votes += 1;
+                saveRoomState();
+                renderAllViews();
+              }
+            } else if (msg.type === 'clear_round') {
+              photos = photos.filter(p => p.nomIndex !== msg.nomIndex);
+              delete votedByNomination[msg.nomIndex];
+              delete guestSubmissionsByNomination[msg.nomIndex];
+              saveRoomState();
+              renderAllViews();
+            }
+          } catch (err) {}
+        };
+      } catch (e) {}
+    }
 
     function saveRoomState() {
       try {
@@ -296,11 +367,11 @@
       try {
         loadRoomState();
         const params = new URLSearchParams(window.location.search);
-        const roomId = params.get('room') || 'TOI-2026';
+        currentRoomId = params.get('room') || 'TOI-2026';
         isQrGuestSession = params.get('mode') === 'guest' || params.has('room');
 
         const baseUrl = `${window.location.origin}${window.location.pathname}`;
-        const guestUrl = `${baseUrl}?room=${encodeURIComponent(roomId)}&mode=guest`;
+        const guestUrl = `${baseUrl}?room=${encodeURIComponent(currentRoomId)}&mode=guest`;
         const linkEl = document.getElementById('room-link-text');
         if (linkEl) linkEl.textContent = guestUrl;
 
@@ -312,11 +383,15 @@
           }
         }
 
+        connectRealtimeSync();
+
         if (isQrGuestSession) {
-          guestJoinCount += 1;
+          registeredGuestIds.add(guestClientId);
+          guestJoinCount = Math.max(guestJoinCount, registeredGuestIds.size);
           saveRoomState();
           document.getElementById('mode-switcher').classList.add('hidden');
           switchMode('guest');
+          setTimeout(() => broadcastEvent({ type: 'guest_join' }), 500);
         } else {
           if (stageStarted) {
             document.getElementById('tv-lobby').classList.add('hidden');
@@ -355,6 +430,7 @@
     function enterNominationStage() {
       stageStarted = true;
       saveRoomState();
+      broadcastEvent({ type: 'stage_update', stageStarted: true, currentNomIndex, timerPreset, timeLeft, nominations });
       document.getElementById('tv-lobby').classList.add('hidden');
       document.getElementById('tv-stage').classList.remove('hidden');
       renderAllViews();
@@ -364,6 +440,7 @@
       stopTimer();
       stageStarted = false;
       saveRoomState();
+      broadcastEvent({ type: 'stage_update', stageStarted: false, currentNomIndex, timerPreset, timeLeft, nominations });
       document.getElementById('tv-stage').classList.add('hidden');
       document.getElementById('tv-lobby').classList.remove('hidden');
       renderAllViews();
@@ -425,6 +502,7 @@
       timeLeft = timerPreset;
       updateTimerDisplay();
       saveRoomState();
+      broadcastEvent({ type: 'stage_update', stageStarted, currentNomIndex, timerPreset, timeLeft, nominations });
       renderAllViews();
       showToast(`Номинация ${currentNomIndex + 1}: ${nominations[currentNomIndex]}`);
     }
@@ -557,7 +635,7 @@
       }
 
       const name = rawName || `Қонақ #${roundPhotos.length + 1}`;
-      photos.push({
+      const newPhoto = {
         id: 'p_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
         nomIndex: currentNomIndex,
         name,
@@ -566,10 +644,12 @@
         image: compressedImage,
         bestImage: compressedImage,
         votes: 1
-      });
+      };
+      photos.push(newPhoto);
       guestSubmissionsByNomination[currentNomIndex] = guestSubmittedCount + 1;
       input.value = '';
       saveRoomState();
+      broadcastEvent({ type: 'new_photo', photo: newPhoto });
       renderAllViews();
       showToast(`«${name}» суреті жіберілді (${roundPhotos.length + 1}/3)!`);
     }
@@ -697,6 +777,7 @@
       person.votes += 1;
       votedByNomination[currentNomIndex] = [...votedIds, personId];
       saveRoomState();
+      broadcastEvent({ type: 'vote', photoId: personId, nomIndex: currentNomIndex });
       renderAllViews();
       showToast(`«${person.name}» фотосына дауыс берілді!`);
     }
@@ -707,6 +788,7 @@
       delete guestSubmissionsByNomination[currentNomIndex];
       resetTimer();
       saveRoomState();
+      broadcastEvent({ type: 'clear_round', nomIndex: currentNomIndex });
       renderAllViews();
       showToast('Ағымдағы номинация фотолары тазартылды');
     }
