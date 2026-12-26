@@ -144,13 +144,13 @@
       <div id="tv-grid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3"></div>
     </section>
   </main>
-
+  <!-- Қонақ телефоны режимі -->
   <main id="view-guest" class="hidden max-w-xl mx-auto space-y-4">
     <section class="glass-card rounded-3xl p-5 space-y-4">
       <div class="flex items-center justify-between">
         <div>
-          <div id="guest-nom-label" class="text-xs font-extrabold text-amber-300 uppercase">Номинация 1</div>
-          <h2 id="guest-nom-title" class="text-2xl font-black">ӘНШІ АДАМ</h2>
+          <div id="guest-nom-label" class="text-xs font-extrabold text-amber-300 uppercase">Күту режимі</div>
+          <h2 id="guest-nom-title" class="text-2xl font-black">Жүргізуші «Бастау» басқанды күтіңіз</h2>
         </div>
         <div class="px-3 py-1.5 rounded-xl bg-white/10 text-sm font-black">
           <span id="guest-timer">30</span>с
@@ -235,6 +235,7 @@
 
     let currentNomIndex = 0;
     let qrLobbyPassed = false;
+    let stageStarted = false;
     let guestJoinCount = 0;
     let photos = [];
     let votedByNomination = {};
@@ -270,6 +271,75 @@
       } else {
         renderAllViews();
       }
+      startRoomSyncPolling();
+    }
+
+    function getRoomId() {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('room') || 'TOI-2026';
+    }
+
+    function getRoomStorageKey() {
+      return `toi_photo_game_room_${getRoomId()}`;
+    }
+
+    function saveRoomState() {
+      try {
+        const state = {
+          nominations,
+          currentNomIndex,
+          stageStarted,
+          timerPreset,
+          timeLeft,
+          updatedAt: Date.now()
+        };
+        localStorage.setItem(getRoomStorageKey(), JSON.stringify(state));
+      } catch (e) {}
+    }
+
+    function loadRoomState() {
+      try {
+        const raw = localStorage.getItem(getRoomStorageKey());
+        if (!raw) return;
+        const state = JSON.parse(raw);
+        if (Array.isArray(state.nominations) && state.nominations.length > 0) {
+          nominations = state.nominations;
+        }
+        if (typeof state.currentNomIndex === 'number') {
+          currentNomIndex = Math.max(0, Math.min(state.currentNomIndex, nominations.length - 1));
+        }
+        if (typeof state.stageStarted === 'boolean') {
+          stageStarted = state.stageStarted;
+        }
+        if (typeof state.timerPreset === 'number') {
+          timerPreset = state.timerPreset;
+        }
+        if (typeof state.timeLeft === 'number') {
+          timeLeft = state.timeLeft;
+        }
+      } catch (e) {}
+    }
+
+    function startRoomSyncPolling() {
+      loadRoomState();
+      renderAllViews();
+      window.addEventListener('storage', (event) => {
+        if (event.key === getRoomStorageKey()) {
+          loadRoomState();
+          updateTimerDisplay();
+          renderAllViews();
+        }
+      });
+      setInterval(() => {
+        const prevStarted = stageStarted;
+        const prevNom = currentNomIndex;
+        const prevTime = timeLeft;
+        loadRoomState();
+        if (prevStarted !== stageStarted || prevNom !== currentNomIndex || prevTime !== timeLeft) {
+          updateTimerDisplay();
+          renderAllViews();
+        }
+      }, 1000);
     }
 
     function switchMode(mode) {
@@ -290,8 +360,20 @@
 
     function enterNominationStage() {
       qrLobbyPassed = true;
+      stageStarted = true;
       document.getElementById('tv-lobby').classList.add('hidden');
       document.getElementById('tv-stage').classList.remove('hidden');
+      saveRoomState();
+      renderAllViews();
+    }
+
+    function backToLobby() {
+      stopTimer();
+      qrLobbyPassed = false;
+      stageStarted = false;
+      document.getElementById('tv-stage').classList.add('hidden');
+      document.getElementById('tv-lobby').classList.remove('hidden');
+      saveRoomState();
       renderAllViews();
     }
 
@@ -353,6 +435,7 @@
       currentNomIndex = (currentNomIndex + 1) % nominations.length;
       timeLeft = timerPreset;
       updateTimerDisplay();
+      saveRoomState();
       renderAllViews();
       showToast(`Номинация ${currentNomIndex + 1}: ${nominations[currentNomIndex]}`);
     }
@@ -599,23 +682,13 @@
       const nomTitle = nominations[currentNomIndex] || 'НОМИНАЦИЯ';
       document.getElementById('tv-nom-number').textContent = `Номинация ${currentNomIndex + 1}`;
       document.getElementById('tv-nom-title').textContent = nomTitle;
-      document.getElementById('guest-nom-label').textContent = `Номинация ${currentNomIndex + 1}`;
-      document.getElementById('guest-nom-title').textContent = nomTitle;
 
-      const countEl = document.getElementById('tv-photo-count');
-      if (countEl) countEl.textContent = roundPeople.length;
-
-      const tvGrid = document.getElementById('tv-grid');
-      if (tvGrid) {
-        tvGrid.innerHTML = roundPeople.map((person, index) => `
-          <div class="relative rounded-2xl overflow-hidden bg-black/40 border ${index === 0 ? 'border-amber-300 ring-2 ring-amber-300/60' : 'border-white/15'}">
-            <img src="${person.bestImage || person.image}" alt="${escapeHtml(person.name)}" class="w-full h-36 object-cover" />
-            <div class="p-2.5 flex items-center justify-between gap-2 bg-black/60">
-              <span class="text-xs font-extrabold truncate">${escapeHtml(person.name)}</span>
-              <span class="px-2 py-0.5 rounded-lg bg-amber-400 text-slate-950 text-xs font-black">${person.votes}</span>
-            </div>
-          </div>
-        `).join('');
+      if (stageStarted) {
+        document.getElementById('guest-nom-label').textContent = `Номинация ${currentNomIndex + 1}`;
+        document.getElementById('guest-nom-title').textContent = nomTitle;
+      } else {
+        document.getElementById('guest-nom-label').textContent = 'Күту режимі';
+        document.getElementById('guest-nom-title').textContent = 'Жүргізуші «Бастау» басқанды күтіңіз';
       }
 
       const guestList = document.getElementById('guest-photos-list');
@@ -717,6 +790,7 @@
 
     function selectNomination(idx) {
       currentNomIndex = idx;
+      saveRoomState();
       closeNomModal();
       showToast(`Номинация ${idx + 1} таңдалды`);
     }
