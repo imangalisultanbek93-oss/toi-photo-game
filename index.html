@@ -39,8 +39,7 @@
     <span id="toast-text"></span>
   </div>
 
-  <!-- Жоғарғы панель -->
-  <header class="max-w-6xl mx-auto mb-5 flex flex-wrap items-center justify-between gap-3 glass-card rounded-2xl px-4 py-3">
+  <header id="main-header" class="max-w-6xl mx-auto mb-5 flex flex-wrap items-center justify-between gap-3 glass-card rounded-2xl px-4 py-3">
     <div class="flex items-center gap-3">
       <div class="w-10 h-10 rounded-xl bg-amber-400/20 border border-amber-300/40 flex items-center justify-center text-amber-300 text-lg">
         <i class="fa-solid fa-camera-retro"></i>
@@ -50,7 +49,7 @@
         <p class="text-xs text-slate-300">QR-кіру • Тікелей камера • Дауыс беру</p>
       </div>
     </div>
-    <div class="flex items-center gap-2">
+    <div id="mode-switcher" class="flex items-center gap-2">
       <button id="btn-mode-tv" onclick="switchMode('tv')" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold gold-btn">
         Үлкен экран (TV)
       </button>
@@ -60,9 +59,7 @@
     </div>
   </header>
 
-  <!-- TV / Жүргізуші режимі -->
   <main id="view-tv" class="max-w-6xl mx-auto space-y-5">
-    <!-- Лобби / Басқару экраны -->
     <section id="tv-lobby" class="glass-card rounded-3xl p-5 sm:p-8 space-y-6">
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
         <div>
@@ -71,7 +68,7 @@
         </div>
         <div class="flex flex-wrap gap-2">
           <button onclick="openNomModal()" class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-white/10 hover:bg-white/20">
-            <i class="fa-solid fa-pen mr-1"></i>Изменить
+            <i class="fa-solid fa-pen mr-1"></i>Өзгерту
           </button>
           <button onclick="addDemoPhotos()" class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-white/10 hover:bg-white/20">
             <i class="fa-solid fa-wand-magic-sparkles mr-1"></i>Демо
@@ -113,7 +110,6 @@
       </div>
     </section>
 
-    <!-- Таза шоу-номинация экраны -->
     <section id="tv-stage" class="hidden show-stage-bg rounded-3xl p-6 sm:p-10 shadow-2xl border border-red-300/20 space-y-6">
       <div class="flex items-center justify-between">
         <button onclick="backToLobby()" class="px-3.5 py-2 rounded-xl bg-black/30 hover:bg-black/50 text-xs font-bold">
@@ -149,7 +145,6 @@
     </section>
   </main>
 
-  <!-- Қонақ телефоны режимі -->
   <main id="view-guest" class="hidden max-w-xl mx-auto space-y-4">
     <section class="glass-card rounded-3xl p-5 space-y-4">
       <div class="flex items-center justify-between">
@@ -165,6 +160,9 @@
       <div class="space-y-2">
         <label class="text-xs text-slate-300 font-semibold">Тікелей камера (галереясыз)</label>
         <div class="relative rounded-2xl overflow-hidden bg-black aspect-[4/3] border border-white/15">
+          <video id="camera-video" autoplay playsinline muted class="w-full h-full object-cover hidden"></video>
+          <img id="camera-preview" alt="Түсірілген кадр" class="w-full h-full object-cover hidden" />
+        </div>
         <div class="grid grid-cols-3 gap-2 pt-1">
           <button onclick="startCamera()" class="py-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-extrabold">
             <i class="fa-solid fa-video mr-1"></i>Камераны қосу
@@ -198,7 +196,6 @@
     </section>
   </main>
 
-  <!-- Номинацияларды өзгерту модалы -->
   <div id="nom-modal" class="fixed inset-0 z-50 hidden bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="glass-card rounded-3xl w-full max-w-lg p-6 space-y-4">
       <div class="flex items-center justify-between">
@@ -214,7 +211,6 @@
     </div>
   </div>
 
-  <!-- Жеңімпаз модалы -->
   <div id="winner-modal" class="fixed inset-0 z-50 hidden bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
     <div class="glass-card rounded-3xl w-full max-w-md p-6 text-center space-y-4 border border-amber-300/40">
       <div class="text-xs uppercase tracking-widest text-amber-300 font-black">Жеңімпаз</div>
@@ -254,21 +250,33 @@
     let timerInterval = null;
     let cameraStream = null;
     let cameraFacingMode = 'user';
+    let isQrGuestSession = false;
 
     function init() {
-      const roomId = 'TOI-2026';
-      const url = `${window.location.origin}${window.location.pathname}?room=${roomId}`;
-      document.getElementById('room-link-text').textContent = url;
+      const params = new URLSearchParams(window.location.search);
+      const roomId = params.get('room') || 'TOI-2026';
+      isQrGuestSession = params.get('mode') === 'guest' || params.has('room');
+
+      const baseUrl = `${window.location.origin}${window.location.pathname}`;
+      const guestUrl = `${baseUrl}?room=${encodeURIComponent(roomId)}&mode=guest`;
+      document.getElementById('room-link-text').textContent = guestUrl;
+
       const qrEl = document.getElementById('qrcode');
       qrEl.innerHTML = '';
       if (window.QRCode) {
-        new QRCode(qrEl, { text: url, width: 170, height: 170 });
+        new QRCode(qrEl, { text: guestUrl, width: 170, height: 170 });
       }
-      renderAllViews();
+
+      if (isQrGuestSession) {
+        document.getElementById('mode-switcher').classList.add('hidden');
+        switchMode('guest');
+      } else {
+        renderAllViews();
+      }
     }
 
     function switchMode(mode) {
-      const isTv = mode === 'tv';
+      const isTv = mode === 'tv' && !isQrGuestSession;
       document.getElementById('view-tv').classList.toggle('hidden', !isTv);
       document.getElementById('view-guest').classList.toggle('hidden', isTv);
       document.getElementById('btn-mode-tv').className = isTv
@@ -410,7 +418,6 @@
 
       const frame = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
       let sum = 0;
-      const smallCanvas = document.getElementById('work-canvas');
       const faceFingerprint = computeImageFingerprint(frame, canvas.width, canvas.height);
       for (let i = 0; i < frame.length; i += 16) {
         sum += (frame[i] + frame[i + 1] + frame[i + 2]) / 3;
@@ -427,7 +434,6 @@
     }
 
     function computeImageFingerprint(rgbaData, width, height) {
-      // Жеңіл 8x8 жарықтық матрицасы арқылы сол адамның қайталанған кадрын жуық салыстыру
       const gridSize = 8;
       const cellW = Math.max(1, Math.floor(width / gridSize));
       const cellH = Math.max(1, Math.floor(height / gridSize));
