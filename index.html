@@ -163,23 +163,20 @@
           <video id="camera-video" autoplay playsinline muted class="w-full h-full object-cover hidden"></video>
           <img id="camera-preview" alt="Түсірілген кадр" class="w-full h-full object-cover hidden" />
         </div>
-        <div class="grid grid-cols-3 gap-2 pt-1">
-          <button onclick="startCamera()" class="py-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-extrabold">
-            <i class="fa-solid fa-video mr-1"></i>Камераны қосу
+        <div class="grid grid-cols-2 gap-2.5 pt-1">
+          <button onclick="switchCameraFacing()" class="py-4 rounded-2xl bg-white/15 hover:bg-white/25 text-sm font-black">
+            <i class="fa-solid fa-camera-rotate mr-1.5"></i>Ауыстыру
           </button>
-          <button onclick="switchCameraFacing()" class="py-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-extrabold">
-            <i class="fa-solid fa-camera-rotate mr-1"></i>Ауыстыру
-          </button>
-          <button onclick="capturePhoto()" class="py-3 rounded-xl gold-btn text-xs font-black">
-            <i class="fa-solid fa-camera mr-1"></i>Суретке түсіру
+          <button onclick="submitCapturedPhoto()" class="py-4 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-base font-black shadow-lg">
+            <i class="fa-solid fa-paper-plane mr-1.5"></i>Жіберу
           </button>
         </div>
       </div>
 
-      <div class="flex gap-2">
-        <input id="guest-name-input" type="text" placeholder="Аты-жөні (міндетті емес)" class="flex-1 px-4 py-3 rounded-xl bg-white/10 border border-white/15 text-sm outline-none focus:border-amber-400" />
-        <button onclick="submitCapturedPhoto()" class="px-5 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-black">
-          Жіберу
+      <div class="space-y-2">
+        <input id="guest-name-input" type="text" placeholder="Аты-жөні (міндетті емес)" class="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/15 text-sm outline-none focus:border-amber-400" />
+        <button onclick="startCamera()" class="w-full py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-slate-200">
+          <i class="fa-solid fa-video mr-1"></i>Камераны қосу
         </button>
       </div>
     </section>
@@ -408,8 +405,47 @@
     function capturePhoto() {
       const video = document.getElementById('camera-video');
       if (!video || !video.srcObject) {
-        return showToast('Алдымен камераны қосыңыз', 'fa-circle-exclamation text-rose-400');
+        return null;
       }
+      const canvas = document.getElementById('work-canvas');
+      const targetW = 480;
+      const targetH = 360;
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+
+      const vw = video.videoWidth || targetW;
+      const vh = video.videoHeight || targetH;
+      const srcAspect = vw / vh;
+      const dstAspect = targetW / targetH;
+      let sx = 0, sy = 0, sw = vw, sh = vh;
+
+      if (srcAspect > dstAspect) {
+        sw = vh * dstAspect;
+        sx = (vw - sw) / 2;
+      } else if (srcAspect < dstAspect) {
+        sh = vw / dstAspect;
+        sy = (vh - sh) / 2;
+      }
+
+      ctx.drawImage(video, sx, sy, sw, sh, 0, 0, targetW, targetH);
+
+      const frame = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      let sum = 0;
+      const faceFingerprint = computeImageFingerprint(frame, canvas.width, canvas.height);
+      for (let i = 0; i < frame.length; i += 16) {
+        sum += (frame[i] + frame[i + 1] + frame[i + 2]) / 3;
+      }
+      selectedClarity = sum / (frame.length / 16);
+      selectedFaceHash = faceFingerprint;
+      selectedCompressedImage = canvas.toDataURL('image/jpeg', 0.75);
+
+      const preview = document.getElementById('camera-preview');
+      preview.src = selectedCompressedImage;
+      preview.classList.remove('hidden');
+      video.classList.add('hidden');
+      return selectedCompressedImage;
+    }
       const canvas = document.getElementById('work-canvas');
       canvas.width = 480;
       canvas.height = 360;
@@ -460,16 +496,16 @@
 
     function fingerprintDistance(hashA, hashB) {
       if (!hashA || !hashB || hashA.length !== hashB.length) return 64;
-      let diff = 0;
-      for (let i = 0; i < hashA.length; i++) {
-        if (hashA[i] !== hashB[i]) diff++;
-      }
-      return diff;
-    }
-
-    function submitCapturedPhoto() {
+    async function submitCapturedPhoto() {
       if (!selectedCompressedImage) {
-        return showToast('Алдымен суретке түсіріңіз', 'fa-circle-exclamation text-rose-400');
+        const video = document.getElementById('camera-video');
+        if (!video || !video.srcObject) {
+          await startCamera();
+        }
+        const captured = capturePhoto();
+        if (!captured) {
+          return showToast('Алдымен камераға рұқсат беріңіз', 'fa-circle-exclamation text-rose-400');
+        }
       }
 
       const roundPhotos = photos.filter(p => p.nomIndex === currentNomIndex);
