@@ -7,6 +7,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&display=swap');
     body {
@@ -259,13 +260,132 @@
     let cameraFacingMode = 'user';
     let isQrGuestSession = false;
     let currentRoomId = 'TOI-2026';
+    let peer = null;
+    let hostConn = null;
+    const guestConns = [];
     let eventSource = null;
     const guestClientId = localStorage.getItem('toi_guest_client_id') || ('g_' + Math.random().toString(36).slice(2, 9));
     localStorage.setItem('toi_guest_client_id', guestClientId);
     const registeredGuestIds = new Set();
 
-    function getSyncTopic() {
-      return `toi_photo_game_${currentRoomId.replace(/[^a-zA-Z0-9_-]/g, '')}_v1`;
+    function getHostPeerId() {
+      return `toi-host-${currentRoomId.replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase()}`;
+    }
+
+    function initPeerConnection() {
+      if (!window.Peer) return;
+      try {
+        if (peer) peer.destroy();
+        if (!isQrGuestSession) {
+          // Үлкен экран (TV) — HOST болып ашылады
+          peer = new Peer(getHostPeerId());
+          peer.on('open', () => {
+            showToast('TV сервері қосылды! Қонақтарды күтуде...');
+          });
+          peer.on('connection', (conn) => {
+            guestConns.push(conn);
+            conn.on('open', () => {
+              // Қонақ жаңа кіргенде ағымдағы күйді бірден жібереміз
+              conn.send({
+                type: 'stage_update',
+                stageStarted,
+                currentNomIndex,
+                timerPreset,
+                timeLeft,
+                nominations,
+                photos
+              });
+            });
+            conn.on('data', (msg) => {
+              handleIncomingMessage(msg);
+              // Барлық басқа қонақтарға да тарату
+              guestConns.forEach(c => {
+                if (c !== conn && c.open) c.send(msg);
+              });
+            });
+            conn.on('close', () => {
+              const idx = guestConns.indexOf(conn);
+              if (idx >= 0) guestConns.splice(idx, 1);
+            });
+          });
+        } else {
+          // Қонақ телефоны — HOST-қа тікелей қосылады
+          peer = new Peer();
+          peer.on('open', () => {
+            hostConn = peer.connect(getHostPeerId(), { reliable: true });
+            hostConn.on('open', () => {
+              showToast('TV экранына сәтті жалғанды!');
+              hostConn.send({ type: 'guest_join', senderId: guestClientId });
+            });
+            hostConn.on('data', (msg) => {
+              handleIncomingMessage(msg);
+            });
+            hostConn.on('error', () => {
+              showToast('TV экранына жалғану қатесі', 'fa-circle-exclamation text-rose-400');
+            });
+          });
+        }
+      } catch (e) {}
+    }
+
+    function handleIncomingMessage(msg) {
+      if (!msg || msg.senderId === guestClientId) return;
+
+      if (msg.type === 'guest_join') {
+        registeredGuestIds.add(msg.senderId || ('u_' + Date.now()));
+        guestJoinCount = Math.max(guestJoinCount, registeredGuestIds.size);
+        saveRoomState();
+        renderAllViews();
+        showToast('Жаңа қонақ QR арқылы қосылды!');
+      } else if (msg.type === 'stage_update') {
+        stageStarted = !!msg.stageStarted;
+        if (typeof msg.currentNomIndex === 'number') currentNomIndex = msg.currentNomIndex;
+        if (typeof msg.timerPreset === 'number') timerPreset = msg.timerPreset;
+        if (typeof msg.timeLeft === 'number') timeLeft = msg.timeLeft;
+        if (Array.isArray(msg.nominations)) nominations = msg.nominations;
+        if (Array.isArray(msg.photos)) photos = msg.photos;
+        saveRoomState();
+        renderAllViews();
+      } else if (msg.type === 'new_photo' && msg.photo) {
+        if (!photos.some(p => p.id === msg.photo.id)) {
+          photos.push(msg.photo);
+          if (msg.senderId) registeredGuestIds.add(msg.senderId);
+          guestJoinCount = Math.max(guestJoinCount, registeredGuestIds.size);
+          saveRoomState();
+          renderAllViews();
+          showToast(`Жаңа сурет: ${msg.photo.name}`);
+        }
+      } else if (msg.type === 'vote' && msg.photoId) {
+        const p = photos.find(x => x.id === msg.photoId && x.nomIndex === msg.nomIndex);
+        if (p) {
+          p.votes += 1;
+          saveRoomState();
+          renderAllViews();
+        }
+      } else if (msg.type === 'clear_round') {
+        photos = photos.filter(p => p.nomIndex !== msg.nomIndex);
+        delete votedByNomination[msg.nomIndex];
+        delete guestSubmissionsByNomination[msg.nomIndex];
+        saveRoomState();
+        renderAllViews();
+      }
+    }
+
+    async function broadcastEvent(payload) {
+      const fullMsg = { ...payload, senderId: guestClientId, ts: Date.now() };
+      if (!isQrGuestSession) {
+        guestConns.forEach(c => {
+          if (c.open) {
+            try { c.send(fullMsg); } catch (e) {}
+          }
+        });
+      } else if (hostConn && hostConn.open) {
+        try { hostConn.send(fullMsg); } catch (e) {}
+      }
+    }
+
+    function connectRealtimeSync() {
+      initPeerConnection();
     }
 
     async function broadcastEvent(payload) {
@@ -544,8 +664,8 @@
     function drawCoverToCanvas(video, canvas) {
       const vw = video.videoWidth || 640;
       const vh = video.videoHeight || 480;
-      const targetW = 480;
-      const targetH = 360;
+      const targetW = 360;
+      const targetH = 270;
       const targetRatio = targetW / targetH;
       const videoRatio = vw / vh;
 
@@ -617,7 +737,7 @@
       const ctx = drawCoverToCanvas(video, canvas);
       const frame = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
       const faceHash = computeImageFingerprint(frame, canvas.width, canvas.height);
-      const compressedImage = canvas.toDataURL('image/jpeg', 0.75);
+      const compressedImage = canvas.toDataURL('image/jpeg', 0.65);
 
       const input = document.getElementById('guest-name-input');
       const rawName = (input.value || '').trim();
